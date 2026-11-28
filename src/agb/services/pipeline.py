@@ -670,24 +670,35 @@ class Pipeline:
         )
 
     def backfill(
-        self, conn: psycopg.Connection, since: date = lake.SINCE, snapshot: date | None = None
+        self,
+        conn: psycopg.Connection,
+        since: date = lake.SINCE,
+        snapshot: date | None = None,
+        only: tuple[str, ...] | None = None,
     ) -> list[Partition]:
         """Land the vendor's full SEP and SF1 from `since` on, and its tickers table as it
         stands, recording each partition under `snapshot` (today's trading date by default)
         before its file is renamed into place. Safe to run again, including after a crash part
-        way: unchanged partitions are left as they are, and every file in place is recorded."""
+        way: unchanged partitions are left as they are, and every file in place is recorded. `only`
+        names the datasets to land, all of them by default, so a backfill that stopped part way
+        can take up where it did."""
         snapshot = snapshot or nyse.trading_date(datetime.now(UTC))
         client = self.client()
         work = self.lake_dir / ".backfill"
         landed: list[Partition] = []
         try:
+            wanted = only or tuple(d.name for d in lake.DATASETS)
             for dataset in (lake.SEP, lake.SF1):
+                if dataset.name not in wanted:
+                    continue
                 shutil.rmtree(work, ignore_errors=True)
                 work.mkdir(parents=True)
                 log.info("downloading the vendor's %s export", dataset.name)
                 archive = client.bulk(dataset, work / f"{dataset.name}.zip")
                 ledger = Ledger(conn, snapshot, None)
-                partitions = lake.land_bulk(self.lake_dir, dataset, archive, since, work, ledger)
+                partitions = lake.land_bulk(
+                    self.lake_dir, dataset, archive, since, work, ledger, dataset.bulk_months
+                )
                 log.info(
                     "%s: %d partitions, %d new or changed",
                     dataset.name,
@@ -695,18 +706,22 @@ class Pipeline:
                     ledger.added,
                 )
                 landed += partitions
-            ledger = Ledger(conn, snapshot, None)
-            landed += lake.land(self.lake_dir, lake.TICKERS, client.tickers(), snapshot, ledger)
-            # The benchmark's prices are small and not in the SEP export, so they come by query.
-            ledger = Ledger(conn, snapshot, None)
-            funds = pa.concat_tables(
-                [
-                    client.query(lake.SFP, {"ticker": t, "date.gte": since})
-                    for t in lake.FUND_TICKERS
-                ],
-                promote_options="default",
-            )
-            landed += lake.land(self.lake_dir, lake.SFP, funds, snapshot, ledger)
+            if "tickers" in wanted:
+                ledger = Ledger(conn, snapshot, None)
+                tickers = client.tickers()
+                landed += lake.land(self.lake_dir, lake.TICKERS, tickers, snapshot, ledger)
+            if "sfp" in wanted:
+                # The benchmark's prices are small and not in the SEP export, so they come by
+                # query.
+                ledger = Ledger(conn, snapshot, None)
+                funds = pa.concat_tables(
+                    [
+                        client.query(lake.SFP, {"ticker": t, "date.gte": since})
+                        for t in lake.FUND_TICKERS
+                    ],
+                    promote_options="default",
+                )
+                landed += lake.land(self.lake_dir, lake.SFP, funds, snapshot, ledger)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return landed
@@ -731,6 +746,12 @@ def main(argv: list[str] | None = None) -> None:
         default=lake.SINCE,
         help="the first date to keep (default %(default)s)",
     )
+    backfill.add_argument(
+        "--only",
+        nargs="+",
+        choices=[d.name for d in lake.DATASETS],
+        help="land only these datasets, to take up a backfill that stopped part way",
+    )
     args = parser.parse_args(argv)
     pipeline = Pipeline.from_env()
     if args.command is None:
@@ -738,7 +759,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     try:
         with psycopg.connect(application_name=PIPELINE, autocommit=True) as conn:
-            partitions = pipeline.backfill(conn, args.since)
+            partitions = pipeline.backfill(
+                conn, args.since, only=tuple(args.only) if args.only else None
+            )
     except LakeError as exc:
         raise SystemExit(f"backfill failed: {exc}") from None
     log.info("backfill landed %d partitions in %s", len(partitions), pipeline.lake_dir)

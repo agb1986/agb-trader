@@ -190,6 +190,9 @@ class Dataset:
     # What landing rows does to a partition that already has a file: "replace" it, "merge"
     # into it, the new rows replacing those with the same primary key, or "keep" it as it is.
     existing: str = "replace"
+    # The months of the partition key one split copies at a time in a bulk landing; a wide table
+    # with large daily partitions needs fewer than a year to stay inside BULK_MEMORY.
+    bulk_months: int = 12
 
     def vendor(self, column: str) -> str:
         return {v: k for k, v in self.rename.items()}.get(column, column)
@@ -223,6 +226,7 @@ SF1 = Dataset(
     api="fundamentals",
     partition="lastupdated",
     key="lastupdated",
+    bulk_months=3,
     # One filing can report more than one period, as when a late filer catches up on two
     # quarters in a day, so the period it reports is part of the key.
     primary_key=("ticker", "dimension", "datekey", "reportperiod"),
@@ -799,6 +803,7 @@ def land_bulk(
     since: date,
     work: Path,
     record: Record = _nothing,
+    months: int = 12,
 ) -> list[Partition]:
     """Land the vendor's full export of `dataset`, keeping rows dated from `since` on.
 
@@ -806,9 +811,11 @@ def land_bulk(
     `work`, spilling as it goes. Each partition is then written as a pull writes it, so its bytes
     match what a daily pull of the same rows lands, and passed to `record` before it lands.
 
-    The split runs a year of the partition key at a time, because a partitioned write holds a
-    buffer per partition and cannot spill them; see BULK_OPEN_FILES. Every copy after the first
-    appends, so a year adds to what the last one staged instead of replacing it.
+    The split runs `months` of the partition key at a time, a year by default, because a
+    partitioned write holds a buffer per partition and cannot spill them; see BULK_OPEN_FILES.
+    A wide table with large daily partitions, SF1, needs a shorter span to stay inside
+    BULK_MEMORY. Every copy after the first appends, so a span adds to what the last one
+    staged instead of replacing it.
     """
     if dataset.key is None or dataset.since is None:
         raise ValueError(f"{dataset.name} has no bulk export")
@@ -851,17 +858,20 @@ def land_bulk(
         db.execute(f"SET partitioned_write_flush_threshold = {BULK_FLUSH_ROWS}")
         span = f'SELECT min("{key}"), max("{key}") FROM {export} {kept}'
         first, last = db.execute(span).fetchone()
-        for staged_years, year in enumerate(range(first.year, last.year + 1) if first else []):
+        index = first.year * 12 + first.month - 1 if first else 0
+        end = last.year * 12 + last.month - 1 if last else -1
+        for spans, month in enumerate(range(index, end + 1, months)):
+            begin, stop = divmod(month, 12), divmod(month + months, 12)
             db.execute(f"""
                 COPY (
                     SELECT {select}
                     FROM {export}
                     {kept}
-                      AND "{key}" >= DATE '{year}-01-01'
-                      AND "{key}" < DATE '{year + 1}-01-01'
+                      AND "{key}" >= DATE '{begin[0]}-{begin[1] + 1:02d}-01'
+                      AND "{key}" < DATE '{stop[0]}-{stop[1] + 1:02d}-01'
                 ) TO '{_sql(staged)}'
                 (FORMAT parquet, PARTITION_BY ("{dataset.key}"),
-                 WRITE_PARTITION_COLUMNS true{", APPEND" if staged_years else ""})
+                 WRITE_PARTITION_COLUMNS true{", APPEND" if spans else ""})
             """)
     source.unlink()
     partitions = []
