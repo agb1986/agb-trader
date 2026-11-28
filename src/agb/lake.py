@@ -401,18 +401,31 @@ class Sharadar:
 
     def bulk(self, dataset: Dataset, target: Path) -> Path:
         """Download the vendor's export of all of `dataset`, a zip holding one CSV, to
-        `target`. The API answers with a redirect to the file."""
-        with open(target, "wb") as out:
-            self._fetch(dataset.api, {"years": "full"}, out)
-        with open(target, "rb") as f:
-            head = f.read(300)
-        if not head.startswith(ZIP_MAGIC):
-            shown = head.decode(errors="replace").replace(self.api_key, "***")
-            raise LakeError(
-                f"GET {dataset.api}?years=full did not return a zip, but "
-                f"{target.stat().st_size} bytes starting: {shown}"
-            )
-        return target
+        `target`. The API answers with a redirect to the file.
+
+        A download that ends early still starts like a zip, and the vendor's stream gives no
+        length to check it against, so the archive's directory, written last, is the test of
+        a whole file: one that has none is fetched again, up to `attempts` times."""
+        for attempt in range(1, self.attempts + 1):
+            with open(target, "wb") as out:
+                self._fetch(dataset.api, {"years": "full"}, out)
+            with open(target, "rb") as f:
+                head = f.read(300)
+            if not head.startswith(ZIP_MAGIC):
+                shown = head.decode(errors="replace").replace(self.api_key, "***")
+                raise LakeError(
+                    f"GET {dataset.api}?years=full did not return a zip, but "
+                    f"{target.stat().st_size} bytes starting: {shown}"
+                )
+            if zipfile.is_zipfile(target):
+                return target
+            if attempt == self.attempts:
+                raise LakeError(
+                    f"GET {dataset.api}?years=full returned {target.stat().st_size} bytes"
+                    f" that are not a whole zip, on each of {attempt} attempts"
+                )
+            self.sleep(BACKOFF)
+        raise AssertionError("unreachable: the loop returns or raises")
 
 
 def _wait_for(exc: BaseException, backoff: float) -> float | None:
