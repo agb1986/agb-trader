@@ -627,6 +627,32 @@ def test_an_export_must_hold_one_csv(tmp_path):
         lake.land_bulk(tmp_path / "lake", SEP, archive, lake.SINCE, tmp_path / "work")
 
 
+def _zip_bytes(tmp_path):
+    path = tmp_path / "whole.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("a.csv", "x\n1\n")
+    return path.read_bytes()
+
+
+def test_a_bulk_download_cut_short_is_fetched_again(tmp_path):
+    whole = _zip_bytes(tmp_path)
+    bodies = [whole[:-20], whole]
+    client = Sharadar(KEY, lambda url: io.BytesIO(bodies.pop(0)), sleep=lambda s: None)
+
+    archive = client.bulk(SEP, tmp_path / "sep.zip")
+
+    assert archive.read_bytes() == whole
+    assert bodies == []
+
+
+def test_a_bulk_download_always_cut_short_fails_after_its_attempts(tmp_path):
+    whole = _zip_bytes(tmp_path)
+    client = Sharadar(KEY, lambda url: io.BytesIO(whole[:-20]), sleep=lambda s: None)
+
+    with pytest.raises(LakeError, match="not a whole zip"):
+        client.bulk(SEP, tmp_path / "sep.zip")
+
+
 def test_a_bulk_download_that_is_not_a_zip_says_what_came_back(tmp_path):
     body = f'{{"error": "too many requests for key {KEY}"}}'.encode()
     client = Sharadar(KEY, lambda url: io.BytesIO(body))
