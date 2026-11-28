@@ -65,6 +65,23 @@ def bulk(tmp_path, vendor, dataset, root, record=lake._nothing):
     return lake.land_bulk(root, dataset, archive, lake.SINCE, work, record)
 
 
+@pytest.mark.parametrize("months", [1, 3, 12])
+def test_a_bulk_landing_lands_the_same_partitions_at_any_span(tmp_path, months):
+    vendor = sample()
+    work = tmp_path / "work"
+    work.mkdir()
+    archive = client(vendor).bulk(SEP, work / "sep.zip")
+
+    lake.land_bulk(tmp_path / "lake", SEP, archive, lake.SINCE, work, months=months)
+
+    assert landed(tmp_path / "lake") == [
+        "sep/date=1998-01-02",
+        "sep/date=2008-09-12",
+        "sep/date=2026-09-11",
+        "sep/date=2026-09-14",
+    ]
+
+
 def test_parse_gives_the_lake_types_and_keeps_the_filing_date_as_datekey():
     rows = [sf1_row("AAPL", "ARQ", "2026-07-31", "2026-09-14", "94036000000")]
     table = lake.parse(SF1, to_csv(HEADERS["fundamentals"], rows))
