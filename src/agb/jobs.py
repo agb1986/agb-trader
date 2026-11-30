@@ -357,3 +357,30 @@ def acknowledge(conn: psycopg.Connection, job_id: int, actor: str, reason: str) 
             (job_id, actor, reason),
         )
         return added.rowcount == 1
+
+
+class NotWaived(Exception):
+    """An expected event that cannot be waived: unknown, fulfilled, or its basket traded."""
+
+
+def waive(conn: psycopg.Connection, kind: str, period: str, actor: str, reason: str) -> bool:
+    """Waive an unfulfilled expected event whose basket ended without trading.
+
+    Takes it out of `agb.overdue`. Returns False if it was already waived. Raises
+    `NotWaived` for an event that does not exist, or that the database refuses to waive.
+    """
+    with conn.transaction():
+        row = conn.execute(
+            "SELECT id FROM agb.expected_event WHERE kind = %s AND period = %s", (kind, period)
+        ).fetchone()
+        if row is None:
+            raise NotWaived(f"no {kind} is expected for {period}")
+        try:
+            added = conn.execute(
+                "INSERT INTO agb.expected_event_waiver (expected_event_id, actor, reason)"
+                " VALUES (%s, %s, %s) ON CONFLICT (expected_event_id) DO NOTHING",
+                (row[0], actor, reason),
+            )
+        except psycopg.errors.CheckViolation as exc:
+            raise NotWaived(exc.diag.message_primary or str(exc)) from exc
+        return added.rowcount == 1

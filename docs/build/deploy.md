@@ -282,6 +282,19 @@ once you have dealt with it:
 Only a failed job can be acknowledged, only once, and only through the `cli` role. The
 acknowledgement is kept in `agb.job_acknowledgement`.
 
+A basket that halted, was missed or settled unfilled leaves its approval request and submission
+unfulfilled, with no failed job to acknowledge. Waive each, once you have decided the month will
+not be run:
+
+```sh
+./agb-stack agb waive approval_request 2026-11 --reason "halted on turnover; no rerun"
+./agb-stack agb waive submission 2026-11 --reason "halted on turnover; no rerun"
+```
+
+Only an `approval_request` or a `submission` can be waived, only while unfulfilled, only when the
+period's live basket is halted, missed, rejected or unfilled, and only through the `cli` role.
+The waiver is kept in `agb.expected_event_waiver`.
+
 ### What the backups hold, and who can read them
 
 The dumps hold every table in the database: orders, fills, positions, the audit log, and the
