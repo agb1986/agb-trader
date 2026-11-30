@@ -276,6 +276,22 @@ def _acknowledge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _waive(args: argparse.Namespace) -> int:
+    from agb import jobs
+
+    with psycopg.connect(application_name="agb-cli") as conn:
+        try:
+            added = jobs.waive(conn, args.kind, args.period, args.actor, args.reason)
+        except jobs.NotWaived as exc:
+            print(f"agb: refused: {exc}", file=sys.stderr)
+            return 1
+    if added:
+        print(f"{args.kind} {args.period} waived; it no longer shows in agb.overdue")
+    else:
+        print(f"{args.kind} {args.period} was already waived; the first waiver stands")
+    return 0
+
+
 def _void(args: argparse.Namespace) -> int:
     from agb import registry
 
@@ -761,6 +777,21 @@ def _add_acknowledge(commands: Commands, actor: dict[str, str]) -> None:
     acknowledge.set_defaults(run=_acknowledge)
 
 
+def _add_waive(commands: Commands, actor: dict[str, str]) -> None:
+    waive = commands.add_parser(
+        "waive",
+        help="waive an overdue approval request or submission of a basket that did not trade",
+        description="Refuses an event that is not an approval_request or a submission, one "
+        "already fulfilled, and one whose period has no live basket that is halted, missed, "
+        "rejected or unfilled. Example: agb waive submission 2026-11 --reason 'halted on turnover'",
+    )
+    waive.add_argument("kind", choices=["approval_request", "submission"])
+    waive.add_argument("period", help="the month, as in 2026-11")
+    waive.add_argument("--reason", required=True, help="what was decided, kept with it")
+    waive.add_argument("--actor", **actor)
+    waive.set_defaults(run=_waive)
+
+
 def _add_void(commands: Commands, actor: dict[str, str]) -> None:
     void = commands.add_parser(
         "void",
@@ -991,6 +1022,7 @@ _COMMANDS = (
     _add_import_certification,
     _add_promote,
     _add_acknowledge,
+    _add_waive,
     _add_void,
     _add_void_stale,
     _add_reconcile,
